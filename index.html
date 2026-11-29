@@ -166,6 +166,8 @@
     padding:6px 18px;font-family:var(--mono);font-size:10px;color:var(--dim);
     border-top:1px solid var(--line);background:var(--mat);
   }
+  /* ---------- Iris gradient buttons ---------- */
+  .seg.irisrow{grid-template-columns:repeat(3,1fr);margin:8px 0 4px}
   /* ---------- custom gradient editor ---------- */
   .gradbar-wrap{position:relative;height:34px;margin:12px 0 4px;user-select:none;touch-action:none}
   .gradbar{position:absolute;inset:0;border-radius:5px;border:1px solid var(--line2);cursor:copy;
@@ -617,6 +619,7 @@
           <option value="ink">Ink tints</option>
         </select>
       </div>
+      <div class="seg irisrow" id="irisRow"></div>
       <div id="gradEdit" style="display:none">
         <div class="gradbar-wrap">
           <div class="gradbar" id="gradBar"><div class="fill" id="gradFill"></div></div>
@@ -701,6 +704,7 @@
 </main>
 
 <script src="https://snicker02.github.io/shared/bridge.js"></script>
+<script src="https://snicker02.github.io/shared/gradients.js"></script>
 <script>
 /* =====================================================================
    Simplex noise (2D), compact Gustavson-style, seedable
@@ -1163,7 +1167,7 @@ const state={
   fieldType:'perlin', orient:'portrait', dpi:'300', source:'noise',
   densitySource:'uniform', densityInvert:false, ghost:true,
   imgZoom:1, imgPanX:0, imgPanY:0,
-  colorBy:'solid', palette:'spectrum', discrete:false, pens:5, lineColors:[],
+  colorBy:'solid', palette:'spectrum', iris:'', irisName:'', discrete:false, pens:5, lineColors:[],
   palReverse:false, palCycles:1, symN:1, symMirror:false, sym:null, opacity:1,
   paperW:210, paperH:297, strokes:[], cur:null, img:null,
   lines:[], genMs:0, distMM:0,
@@ -1268,6 +1272,36 @@ segGroup('smoothMode','smoothMode',()=>draw(),false); // render-only; no regen
 $('field2').addEventListener('change',()=>{state.field2=$('field2').value;scheduleAuto();});
 (function(){const el=$('taper'),out=$('taperV');const upd=()=>out.textContent=el.value;
   el.addEventListener('input',()=>{upd();if(!bulkApply)draw();});upd();})();
+function syncIrisOption(){
+  let o=$('palette').querySelector('option[value=iris]');
+  if(!state.iris){ if(o) o.remove(); return; }
+  if(!o){ o=document.createElement('option'); o.value='iris'; $('palette').appendChild(o); }
+  o.textContent='Iris · '+(state.irisName||'gradient');
+}
+// Iris: pick / roll a gradient from the shared snicker02 library, or save the current palette into it
+(function(){
+  const SG=window.SnickerGradients, box=$('irisRow');
+  if(!SG||!SG.buttons){ box.hidden=true; return; }
+  const [pick,rand]=SG.buttons({
+    title:'Palette for the flow lines',
+    onPick:rec=>{
+      const rgb=SG.rgb(rec); let bin='';
+      for(const c of rgb) bin+=String.fromCharCode(c[0],c[1],c[2]);
+      state.iris=btoa(bin); state.irisName=rec.name; syncIrisOption();
+      $('palette').value='iris'; $('palette').dispatchEvent(new Event('change'));
+    },
+    onError:e=>console.warn(e.message)
+  });
+  const save=document.createElement('button'); save.type='button'; save.textContent='Save to Iris';
+  save.title='Put the current palette in your shared Iris gradient library';
+  save.addEventListener('click',()=>{
+    const cols=[]; for(let i=0;i<256;i++) cols.push(paletteColor(state.palette,i/255).map(v=>Math.round(Math.max(0,Math.min(255,v)))));
+    const nm=state.palette==='iris'?state.irisName:($('palette').selectedOptions[0]||{}).textContent;
+    try{ SG.saveLut('Flow Fields · '+(nm||'palette'),cols,['flowfields']); save.textContent='Saved ✓'; }catch(e){ save.textContent='Save failed'; }
+    setTimeout(()=>{save.textContent='Save to Iris';},1800);
+  });
+  box.append(pick,rand,save);
+})();
 $('palette').addEventListener('change',()=>{
   state.palette=$('palette').value;
   $('gradEdit').style.display=state.palette==='custom'?'block':'none';
@@ -1667,8 +1701,23 @@ const PALETTE_STOPS={
   terrain:['#2b4162','#0b6e4f','#69a197','#e9c46a','#e76f51','#ffffff'].map(hex2rgb),
   mono:['#111111','#f2f2f2'].map(hex2rgb),
 };
+// 'iris' palette: a gradient picked from the shared Iris library, kept in state as base64 RGB×256
+let irisCache={b64:null,bytes:null};
+function irisBytes(){
+  if(irisCache.b64!==state.iris){
+    irisCache={b64:state.iris,bytes:null};
+    try{ const s=atob(state.iris||''); if(s.length===768) irisCache.bytes=Uint8Array.from(s,c=>c.charCodeAt(0)); }catch(e){}
+  }
+  return irisCache.bytes;
+}
 function paletteColor(name,t){
   if(name==='custom') return customColor(t);
+  if(name==='iris'){
+    const b=irisBytes();
+    if(b){ const x=Math.min(1,Math.max(0,t))*255, i=Math.min(254,Math.floor(x)), f=x-i;
+      return [0,1,2].map(k=>b[i*3+k]+(b[i*3+3+k]-b[i*3+k])*f); }
+    return customColor(t);
+  }
   if(name==='spectrum') return hsl2rgb((0.02+t*0.82)*360,0.72,0.52);
   if(name==='wheel') return hsl2rgb(t*360,0.7,0.55);
   if(name==='ink'){const ink=hex2rgb(inkEl.value),pap=hex2rgb(paperColEl.value),a=0.22+0.78*t;
@@ -2169,7 +2218,7 @@ function randSelect(id){
   $(id).value=v; state[id]=v;
 }
 function randPalette(){
-  const opts=Array.from($('palette').options).map(o=>o.value).filter(v=>v!=='custom');
+  const opts=Array.from($('palette').options).map(o=>o.value).filter(v=>v!=='custom'&&v!=='iris');
   const v=opts[(Math.random()*opts.length)|0];
   $('palette').value=v; state.palette=v; $('gradEdit').style.display='none';
 }
@@ -2209,6 +2258,7 @@ function serializeState(){
     seed:seedEl.value, source:state.source,
     densitySource:state.densitySource,denscon:g('denscon'),densityInvert:state.densityInvert,
     colorBy:state.colorBy,palette:state.palette,palCycles:state.palCycles,palReverse:state.palReverse,
+    ...(state.palette==='iris'?{iris:state.iris,irisName:state.irisName}:{}),
     discrete:state.discrete,pens:state.pens,
     ink:inkEl.value,paperCol:paperColEl.value,penw:g('penw'),speed:g('speed'),
     widthProfile:state.widthProfile,taper:g('taper'),smoothMode:state.smoothMode,
@@ -2247,6 +2297,8 @@ function applyState(o){
   applyToggle('densityInvert',o.densityInvert,'densInvBtn');
   if(o.ghost!=null){state.ghost=!!o.ghost;$('ghostBtn').textContent='Ghost underlay: '+(o.ghost?'on':'off');$('ghostBtn').classList.toggle('on',!!o.ghost);}
   if(o.field2!=null){state.field2=o.field2;$('field2').value=o.field2;}
+  if(o.palette==='iris'&&!o.iris) o.palette='custom';
+  if(o.iris){state.iris=o.iris;state.irisName=o.irisName||'';syncIrisOption();}
   if(o.palette!=null){state.palette=o.palette;$('palette').value=o.palette;$('gradEdit').style.display=o.palette==='custom'?'block':'none';}
   if(o.paper!=null)$('paper').value=o.paper;
   if(o.imgZoom!=null){state.imgZoom=+o.imgZoom;$('imgZoom').value=o.imgZoom;$('imgZoomV').textContent=(+o.imgZoom).toFixed(2)+'\u00d7';}
