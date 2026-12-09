@@ -5,6 +5,8 @@ Streamline generator for pen plotters: lines follow a flow field (math fields, a
 Live: https://snicker02.github.io/flowfieldsplotter/
 
 ## Changelog
+- **v2.0.1**
+  - Each slider's padlock (kept by Randomize unlocked) sits inside its field instead of on a row of its own (needs snicker-kit 0.4.4).
 - **v2.0.0**
   - Desktop runs on snicker-kit, the shared snicker02 control system loaded from the site root: a section rail on the left, floating palettes that keep the artwork visible, compact scrub fields, starred settings and search.
   - Export picks any width × height or a size preset (shape kept or free), as PNG, JPG or WebP.

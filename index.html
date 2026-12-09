@@ -196,6 +196,7 @@
     padding:0;cursor:pointer;transition:.12s}
   .gradpresets button:hover{border-color:var(--accent)}
   /* ---------- lock buttons + randomize + save ---------- */
+  .sk-cell > .lockbtn{margin-left:4px}
   .lockbtn{margin-left:8px;flex:0 0 auto;width:18px;height:18px;line-height:1;font-size:9px;
     background:var(--raised);border:1px solid var(--line2);border-radius:4px;color:var(--dim);
     cursor:pointer;padding:0}
@@ -2517,10 +2518,11 @@ requestAnimationFrame(setMobOffsets);   // re-measure once layout/fonts settle
   });
   var F=window.ffp;
   var kit=SnickerKit.create({
-    app:'Flow Field Plotter',version:'2.0.0',
+    app:'Flow Field Plotter',version:'2.0.1',
     viewer:document.querySelector('main'),
     sections:sections,
     presets:false,
+    accessory:'.lockbtn',   // each slider's padlock (kept by Randomize unlocked) stays inside its field
     actions:{
       open:function(){$('imgFile').click();},
       random:function(){$('randAll').click();},
