@@ -5,6 +5,8 @@ Streamline generator for pen plotters: lines follow a flow field (math fields, a
 Live: https://snicker02.github.io/flowfieldsplotter/
 
 ## Changelog
+- **v2.1.1**
+  - The top-bar **Export** panel has **Record video: MP4** and **Record video: WebM**. They switch to Living particles if needed and start recording; a **■ Stop & save video** button shows in the top bar while it records.
 - **v2.1.0**
   - Living particles record MP4 as well as WebM: a **Video format** list (MP4 by default) sits above **Record video**. MP4 is H.264 at a constant 30 fps, encoded with WebCodecs and muxed in the page (no library); browsers without WebCodecs H.264 fall back to MediaRecorder MP4, and WebM still uses MediaRecorder (VP9 / VP8).
 - **v2.0.1**

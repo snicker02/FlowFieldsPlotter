@@ -2731,7 +2731,8 @@ function mediaRec(canvas,types,ext){
   return { info:ext.toUpperCase()+' \u00b7 '+(mime.split(';')[1]||'default codecs'), frame(){},
     stop(){ return new Promise(res=>{ mr.onstop=()=>res({blob:new Blob(chunks,{type:mime.split(';')[0]}),ext}); mr.stop(); }); } };
 }
-function recUI(on){ $('pRecBtn').textContent=on?'Stop & save':'Record video'; $('pRecBtn').classList.toggle('on',on); $('pRecFmt').disabled=on; }
+function recUI(on){ $('pRecBtn').textContent=on?'Stop & save':'Record video'; $('pRecBtn').classList.toggle('on',on); $('pRecFmt').disabled=on;
+  const t=document.getElementById('recStopTop'); if(t) t.style.display=on?'':'none'; }
 $('pRecBtn').addEventListener('click',async()=>{
   if(P.recStarting) return;
   if(P.rec){
@@ -2777,8 +2778,16 @@ requestAnimationFrame(setMobOffsets);   // re-measure once layout/fonts settle
     return {id:g.id,title:t,icon:ICONS[t]||'dot',el:g};
   });
   var F=window.ffp;
+  // video records the Living particles: the Export panel's Record buttons switch to that mode and start; a Stop button
+  // shows in the top bar while recording
+  function recordFrom(fmt){
+    if(P.rec){kit.toast('Already recording');return;}
+    var s=$('pRecFmt'); s.value=fmt; s.dispatchEvent(new Event('change',{bubbles:true}));
+    if(state.mode!=='particle'){ document.querySelector('#mode button[data-v="particle"]').click(); kit.toast('Video records Living particles: switched mode'); }
+    setTimeout(function(){ $('pRecBtn').click(); },150);
+  }
   var kit=SnickerKit.create({
-    app:'Flow Field Plotter',version:'2.1.0',
+    app:'Flow Field Plotter',version:'2.1.1',
     viewer:document.querySelector('main'),
     sections:sections,
     presets:false,
@@ -2793,13 +2802,18 @@ requestAnimationFrame(setMobOffsets);   // re-measure once layout/fonts settle
       formats:['png','jpg','webp'],maxSize:16000,
       source:function(){return F.size();},
       run:function(o){if(!F.exportImage(o))kit.toast('Nothing drawn yet');},
-      extra:[{label:'SVG for plotters (true mm)',run:function(){if(!F.hasSVG()){kit.toast('SVG is for Streamlines mode');return;}$('svgBtn').click();}}]
+      extra:[{label:'SVG for plotters (true mm)',run:function(){if(!F.hasSVG()){kit.toast('SVG is for Streamlines mode');return;}$('svgBtn').click();}},
+        {label:'Record video: MP4',icon:'anim',run:function(){recordFrom('mp4');}},
+        {label:'Record video: WebM',icon:'anim',run:function(){recordFrom('webm');}}]
     },
     keys:[['Enter','Redraw pending changes']],
     about:'Streamline generator for pen plotters: lines follow a flow field (math fields, an image, or guide strokes you draw) and export as true-millimetre SVG. Living particles mode animates the same field. With Auto-draw off, changes wait for Redraw or Enter.'
   });
   window.__kit=kit;
   kit.addTop($('autoBtn'));kit.addTop($('genBtn'));
+  var stopB=document.createElement('button'); stopB.id='recStopTop'; stopB.textContent='\u25a0 Stop & save video'; stopB.className='on';
+  stopB.title='Stop recording and save the clip'; stopB.onclick=function(){ if(P.rec) $('pRecBtn').click(); };
+  kit.addTop(stopB); stopB.style.display='none';
   document.querySelector('aside').style.display='none';
   setTab(currentTab);
 })();
