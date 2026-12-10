@@ -267,12 +267,19 @@
         <label><span class="name">Lifespan</span><span class="val" id="pLifeV"></span></label>
         <input type="range" id="pLife" min="20" max="600" step="10" value="160">
       </div>
+      <div class="row">
+        <label for="pRecFmt"><span class="name">Video format</span></label>
+        <select id="pRecFmt">
+          <option value="mp4" selected>MP4 (H.264)</option>
+          <option value="webm">WebM (VP9 / VP8)</option>
+        </select>
+      </div>
       <div class="seg" style="grid-template-columns:1fr 1fr">
         <button id="pGlowBtn">Glow (additive)</button>
-        <button id="pRecBtn">Record WebM</button>
+        <button id="pRecBtn">Record video</button>
       </div>
       <div style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:8px">
-        Particles flow through the same field. Colour follows the Color tab (Direction shifts live; Glow suits dark paper). Trails build on screen &mdash; Record saves WebM, PNG snapshots the frame. SVG is streamline-only. Draw guides in Streamlines mode first.
+        Particles flow through the same field. Colour follows the Color tab (Direction shifts live; Glow suits dark paper). Trails build on screen &mdash; Record saves MP4 or WebM (Video format), PNG snapshots the frame. SVG is streamline-only. Draw guides in Streamlines mode first.
       </div>
     </div>
 
@@ -2427,7 +2434,7 @@ function pStep(){
   if(dt>0){ const inst=1000/dt; P.fps=P.fps?P.fps*0.9+inst*0.1:inst; }
   if((++P._fc%30)===0) updateReadout();
 }
-function pLoop(){ if(!P.playing)return; pStep(); P.raf=requestAnimationFrame(pLoop); }
+function pLoop(){ if(!P.playing)return; pStep(); if(P.rec) P.rec.frame(); P.raf=requestAnimationFrame(pLoop); }
 function togglePlay(on){
   P.playing = (on!=null)?on:!P.playing;
   $('pPlay').textContent=P.playing?'Pause':'Play';
@@ -2445,7 +2452,7 @@ function runParticles(){
   if(!P.x || P.n!==pp.count){ pAllocate(pp.count); pInitCanvas(); pSpawnAll(cfg); }
   updateReadout();
   if(!P.playing) togglePlay(true);
-  if($('hint')) $('hint').textContent='Living particles \u2014 flowing through the field. Record for a WebM clip.';
+  if($('hint')) $('hint').textContent='Living particles \u2014 flowing through the field. Record for an MP4 or WebM clip.';
 }
 function applyMode(){
   const part=(state.mode==='particle');
@@ -2475,18 +2482,271 @@ $('pGlowBtn').addEventListener('click',()=>{
   state.pGlow=!state.pGlow; $('pGlowBtn').classList.toggle('on',state.pGlow);
   if(P.live)P.live.glow=state.pGlow;
 });
-$('pRecBtn').addEventListener('click',()=>{
-  if(P.rec){ P.rec.stop(); return; }
-  let stream; try{ stream=view.captureStream(30); }catch(e){ $('hint').textContent='Video recording is not supported in this browser.'; return; }
-  let mime=''; if(window.MediaRecorder){ for(const t of ['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']){ if(MediaRecorder.isTypeSupported(t)){mime=t;break;} } }
-  try{ P.rec=new MediaRecorder(stream, mime?{mimeType:mime}:undefined); }catch(e){ $('hint').textContent='Video recording is not supported here.'; return; }
-  P.recChunks=[];
-  P.rec.ondataavailable=e=>{ if(e.data&&e.data.size) P.recChunks.push(e.data); };
-  P.rec.onstop=()=>{ const blob=new Blob(P.recChunks,{type:'video/webm'}); download('flowfield-particles.webm',blob,'video/webm');
-    P.rec=null; P.recChunks=null; $('pRecBtn').textContent='Record WebM'; $('pRecBtn').classList.remove('on'); $('hint').textContent='Saved WebM clip.'; };
-  if(!P.playing) togglePlay(true);
-  P.rec.start(); $('pRecBtn').textContent='Stop & save'; $('pRecBtn').classList.add('on');
-  $('hint').textContent='Recording\u2026 click again to stop and save.';
+/* ---- particle video: MP4 (WebCodecs H.264, muxed here; MediaRecorder MP4 where WebCodecs can't) or WebM ---- */
+const FFMp4=(function(){
+  // Galaktos — minimal MP4 (ISO BMFF) muxer for WebCodecs output.
+  // Writes a progressive (non-fragmented) MP4 with the moov box before mdat
+  // ("fast start"), one H.264 video track and an optional AAC or Opus audio track.
+  // Samples are interleaved by time. No dependencies.
+
+  const enc = new TextEncoder();
+
+  function concat(parts) {
+    let n = 0;
+    for (const p of parts) n += p.length;
+    const out = new Uint8Array(n);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  // ArrayBuffer | ArrayBufferView -> owned Uint8Array copy
+  function toBytes(d) {
+    return d instanceof ArrayBuffer ? new Uint8Array(d).slice() : new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice();
+  }
+  const u8 = (v) => new Uint8Array([v & 255]);
+  const u16 = (v) => new Uint8Array([(v >>> 8) & 255, v & 255]);
+  const u24 = (v) => new Uint8Array([(v >>> 16) & 255, (v >>> 8) & 255, v & 255]);
+  const u32 = (v) => new Uint8Array([(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255]);
+  const str = (s) => enc.encode(s);
+  const zeros = (n) => new Uint8Array(n);
+  function box(type, ...content) {
+    const body = concat(content);
+    return concat([u32(body.length + 8), str(type), body]);
+  }
+  function fullbox(type, version, flags, ...content) {
+    return box(type, u8(version), u24(flags), ...content);
+  }
+  const MATRIX = concat([0x00010000, 0, 0, 0, 0x00010000, 0, 0, 0, 0x40000000].map(u32));
+
+  // run-length encode sample deltas for stts
+  function stts(deltas) {
+    const runs = [];
+    for (const d of deltas) {
+      const last = runs[runs.length - 1];
+      if (last && last[1] === d) last[0]++; else runs.push([1, d]);
+    }
+    return fullbox('stts', 0, 0, u32(runs.length), ...runs.map(([c, d]) => concat([u32(c), u32(d)])));
+  }
+
+  // MPEG-4 descriptor with single-byte length (all ours are < 128 bytes)
+  function desc(tag, ...content) {
+    const body = concat(content);
+    if (body.length > 127) throw new Error('descriptor too long');
+    return concat([u8(tag), u8(body.length), body]);
+  }
+
+  // AudioSpecificConfig for AAC-LC when the encoder doesn't supply one.
+  function makeASC(sampleRate, channels) {
+    const rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+    let fi = rates.indexOf(sampleRate);
+    if (fi < 0) fi = 4;
+    return new Uint8Array([(2 << 3) | (fi >> 1), ((fi & 1) << 7) | (channels << 3)]);
+  }
+
+  class Mp4Muxer {
+    // video: { width, height, timescale } ; audio: { codec: 'aac'|'opus', sampleRate, channels } | null
+    constructor(video, audio) {
+      this.v = { ...video, timescale: video.timescale || 90000, samples: [], avcC: null };
+      // Opus in ISOBMFF always uses a 48 kHz timescale
+      this.a = audio ? { ...audio, timescale: audio.codec === 'opus' ? 48000 : audio.sampleRate, samples: [], asc: null } : null;
+    }
+
+    // chunk: EncodedVideoChunk, meta: EncodedVideoChunkMetadata
+    addVideo(chunk, meta) {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !this.v.avcC) this.v.avcC = toBytes(meta.decoderConfig.description);
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      this.v.samples.push({ data, ts: chunk.timestamp, key: chunk.type === 'key' });
+    }
+
+    addAudio(chunk, meta) {
+      if (!this.a) return;
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !this.a.asc) this.a.asc = toBytes(meta.decoderConfig.description);
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      const fallback = this.a.codec === 'opus' ? 960 : 1024;
+      const dur = chunk.duration ? Math.round(chunk.duration * this.a.timescale / 1e6) : fallback;
+      this.a.samples.push({ data, ts: chunk.timestamp, dur: dur || fallback });
+    }
+
+    _videoTrack(offsets, movieDurMs) {
+      const v = this.v, S = v.samples, ts = v.timescale;
+      const t0 = S[0].ts;
+      const times = S.map((s) => Math.round((s.ts - t0) * ts / 1e6));
+      const deltas = times.map((t, i) => (i < times.length - 1 ? Math.max(1, times[i + 1] - t) : 0));
+      if (deltas.length) deltas[deltas.length - 1] = deltas.length > 1 ? deltas[deltas.length - 2] : Math.round(ts / 30);
+      const dur = deltas.reduce((a, b) => a + b, 0);
+      const sync = [];
+      S.forEach((s, i) => { if (s.key) sync.push(i + 1); });
+      const avc1 = box('avc1',
+        zeros(6), u16(1), u16(0), u16(0), zeros(12),
+        u16(v.width), u16(v.height), u32(0x00480000), u32(0x00480000), u32(0), u16(1),
+        zeros(32), u16(0x0018), u16(0xffff),
+        box('avcC', v.avcC));
+      const stbl = box('stbl',
+        fullbox('stsd', 0, 0, u32(1), avc1),
+        stts(deltas),
+        fullbox('stss', 0, 0, u32(sync.length), ...sync.map(u32)),
+        fullbox('stsc', 0, 0, u32(1), u32(1), u32(1), u32(1)),
+        fullbox('stsz', 0, 0, u32(0), u32(S.length), ...S.map((s) => u32(s.data.length))),
+        fullbox('stco', 0, 0, u32(offsets.length), ...offsets.map(u32)));
+      return box('trak',
+        fullbox('tkhd', 0, 3, u32(0), u32(0), u32(1), u32(0), u32(movieDurMs), zeros(8), u16(0), u16(0), u16(0), u16(0), MATRIX, u32(v.width << 16), u32(v.height << 16)),
+        box('mdia',
+          fullbox('mdhd', 0, 0, u32(0), u32(0), u32(ts), u32(dur), u16(0x55c4), u16(0)),
+          fullbox('hdlr', 0, 0, u32(0), str('vide'), zeros(12), str('VideoHandler\0')),
+          box('minf',
+            fullbox('vmhd', 0, 1, u16(0), u16(0), u16(0), u16(0)),
+            box('dinf', fullbox('dref', 0, 0, u32(1), fullbox('url ', 0, 1))),
+            stbl)));
+    }
+
+    _audioTrack(offsets, movieDurMs) {
+      const a = this.a, S = a.samples;
+      const deltas = S.map((s) => s.dur);
+      const dur = deltas.reduce((x, y) => x + y, 0);
+      let entry;
+      if (a.codec === 'opus') {
+        // dOps from the encoder's OpusHead (little-endian) when present
+        let preSkip = 312, inRate = a.sampleRate;
+        const h = a.asc;
+        if (h && h.length >= 19 && String.fromCharCode(...h.slice(0, 8)) === 'OpusHead') {
+          preSkip = h[10] | (h[11] << 8);
+          inRate = (h[12] | (h[13] << 8) | (h[14] << 16) | (h[15] << 24)) >>> 0;
+        }
+        const dOps = box('dOps', u8(0), u8(a.channels), u16(preSkip), u32(inRate), u16(0), u8(0));
+        entry = box('Opus', zeros(6), u16(1), zeros(8), u16(a.channels), u16(16), u16(0), u16(0), u32(48000 << 16), dOps);
+      } else {
+        const asc = a.asc || makeASC(a.sampleRate, a.channels);
+        const esds = fullbox('esds', 0, 0,
+          desc(0x03, u16(2), u8(0),
+            desc(0x04, u8(0x40), u8(0x15), u24(0), u32(192000), u32(192000),
+              desc(0x05, asc)),
+            desc(0x06, u8(0x02))));
+        entry = box('mp4a', zeros(6), u16(1), zeros(8), u16(a.channels), u16(16), u16(0), u16(0), u32(a.sampleRate << 16), esds);
+      }
+      const stbl = box('stbl',
+        fullbox('stsd', 0, 0, u32(1), entry),
+        stts(deltas),
+        fullbox('stsc', 0, 0, u32(1), u32(1), u32(1), u32(1)),
+        fullbox('stsz', 0, 0, u32(0), u32(S.length), ...S.map((s) => u32(s.data.length))),
+        fullbox('stco', 0, 0, u32(offsets.length), ...offsets.map(u32)));
+      return box('trak',
+        fullbox('tkhd', 0, 3, u32(0), u32(0), u32(2), u32(0), u32(movieDurMs), zeros(8), u16(0), u16(1), u16(0x0100), u16(0), MATRIX, u32(0), u32(0)),
+        box('mdia',
+          fullbox('mdhd', 0, 0, u32(0), u32(0), u32(a.timescale), u32(dur), u16(0x55c4), u16(0)),
+          fullbox('hdlr', 0, 0, u32(0), str('soun'), zeros(12), str('SoundHandler\0')),
+          box('minf',
+            fullbox('smhd', 0, 0, u16(0), u16(0)),
+            box('dinf', fullbox('dref', 0, 0, u32(1), fullbox('url ', 0, 1))),
+            stbl)));
+    }
+
+    finalize() {
+      const v = this.v, a = this.a;
+      if (!v.samples.length) throw new Error('No video frames were recorded.');
+      if (!v.avcC) throw new Error('Encoder did not provide an H.264 configuration.');
+      const useAudio = a && a.samples.length > 0;
+
+      // interleave by timestamp
+      const t0 = v.samples[0].ts;
+      const order = v.samples.map((s, i) => ({ k: 'v', i, t: s.ts - t0, s }));
+      if (useAudio) {
+        const a0 = a.samples[0].ts;
+        a.samples.forEach((s, i) => order.push({ k: 'a', i, t: s.ts - a0, s }));
+      }
+      order.sort((x, y) => x.t - y.t || (x.k === 'v' ? -1 : 1));
+      const rel = { v: new Array(v.samples.length), a: useAudio ? new Array(a.samples.length) : [] };
+      let off = 0;
+      for (const o of order) { rel[o.k][o.i] = off; off += o.s.data.length; }
+      const mdatSize = off + 8;
+      if (mdatSize > 0xffffffff) throw new Error('Recording too large for MP4 (over 4 GB).');
+
+      const lastV = v.samples[v.samples.length - 1].ts - t0;
+      const vDurMs = Math.round(lastV / 1000) + 33;
+      const aDurMs = useAudio ? Math.round(a.samples.reduce((x, s) => x + s.dur, 0) / a.timescale * 1000) : 0;
+      const movieDurMs = Math.max(vDurMs, aDurMs);
+
+      const ftyp = box('ftyp', str('isom'), u32(0x200), str('isom'), str('iso2'), str('avc1'), str('mp41'));
+      const build = (base) => {
+        const tracks = [this._videoTrack(rel.v.map((x) => x + base), movieDurMs)];
+        if (useAudio) tracks.push(this._audioTrack(rel.a.map((x) => x + base), movieDurMs));
+        return box('moov',
+          fullbox('mvhd', 0, 0, u32(0), u32(0), u32(1000), u32(movieDurMs), u32(0x00010000), u16(0x0100), zeros(10), MATRIX, zeros(24), u32(useAudio ? 3 : 2)),
+          ...tracks);
+      };
+      const moovSize = build(0).length;
+      const moov = build(ftyp.length + moovSize + 8);
+
+      const parts = [ftyp, moov, concat([u32(mdatSize), str('mdat')])];
+      for (const o of order) parts.push(o.s.data);
+      return new Blob(parts, { type: 'video/mp4' });
+    }
+  }
+
+  return { Mp4Muxer };
+})();
+const AVC_CODECS=['avc1.42E033','avc1.42E028','avc1.42E01F','avc1.4D0033','avc1.640033'];
+const MR_MP4=['video/mp4;codecs=avc1.42E01E','video/mp4;codecs=avc1','video/mp4'];
+const MR_WEBM=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+const REC_FPS=30;
+async function avcConfig(w,h){
+  if(!(window.VideoEncoder&&window.VideoFrame)) return null;
+  for(const codec of AVC_CODECS){
+    const c={codec,width:w,height:h,bitrate:Math.round(Math.min(40e6,Math.max(4e6,w*h*REC_FPS*0.15))),framerate:REC_FPS,latencyMode:'quality',avc:{format:'avc'}};
+    try{ const r=await VideoEncoder.isConfigSupported(c); if(r.supported) return c; }catch(e){}
+  }
+  return null;
+}
+// { frame(), stop() -> Promise<{blob,ext}>, info }
+async function startRecorder(canvas,fmt){
+  if(fmt==='mp4'){
+    const even=n=>Math.max(2,n-(n&1));
+    let w=canvas.width,h=canvas.height; if(w>3840){h=Math.round(h*3840/w);w=3840;} w=even(w); h=even(h);
+    const cfg=await avcConfig(w,h);
+    if(cfg){
+      const cap=document.createElement('canvas'); cap.width=w; cap.height=h; const cx=cap.getContext('2d');
+      const mux=new FFMp4.Mp4Muxer({width:w,height:h},null); let err=null;
+      const enc=new VideoEncoder({output:(c,m)=>mux.addVideo(c,m),error:e=>{err=e;}});
+      enc.configure(cfg);
+      const t0=performance.now(); let last=-1,lastKey=-1e9,frames=0;
+      return { info:'MP4 \u00b7 H.264 '+w+'\u00d7'+h+' @ '+REC_FPS+' fps',
+        frame(){ // frames on a fixed 30 fps grid (constant rate for editors)
+          const idx=Math.round((performance.now()-t0)/1000*REC_FPS); if(idx<=last||enc.encodeQueueSize>6) return; last=idx;
+          cx.drawImage(canvas,0,0,w,h); const ts=Math.round(idx*1e6/REC_FPS);
+          const vf=new VideoFrame(cap,{timestamp:ts,duration:Math.round(1e6/REC_FPS)}); const key=frames===0||ts-lastKey>=2e6; if(key) lastKey=ts;
+          enc.encode(vf,{keyFrame:key}); vf.close(); frames++; },
+        async stop(){ await enc.flush(); enc.close(); if(err) throw err; if(!frames) throw new Error('no frames were recorded'); return {blob:mux.finalize(),ext:'mp4'}; } };
+    }
+    if(!(window.MediaRecorder&&MR_MP4.some(t=>MediaRecorder.isTypeSupported(t)))) throw new Error('This browser cannot encode MP4. Try current Chrome, Edge or Safari, or choose WebM.');
+    return mediaRec(canvas,MR_MP4,'mp4');
+  }
+  return mediaRec(canvas,MR_WEBM,'webm');
+}
+function mediaRec(canvas,types,ext){
+  if(!canvas.captureStream||!window.MediaRecorder) throw new Error('Video recording is not supported in this browser.');
+  const mime=types.find(t=>MediaRecorder.isTypeSupported(t)); if(!mime) throw new Error('This browser cannot record '+ext.toUpperCase()+'.');
+  const mr=new MediaRecorder(canvas.captureStream(REC_FPS),{mimeType:mime}); const chunks=[];
+  mr.ondataavailable=e=>{ if(e.data&&e.data.size) chunks.push(e.data); }; mr.start(250);
+  return { info:ext.toUpperCase()+' \u00b7 '+(mime.split(';')[1]||'default codecs'), frame(){},
+    stop(){ return new Promise(res=>{ mr.onstop=()=>res({blob:new Blob(chunks,{type:mime.split(';')[0]}),ext}); mr.stop(); }); } };
+}
+function recUI(on){ $('pRecBtn').textContent=on?'Stop & save':'Record video'; $('pRecBtn').classList.toggle('on',on); $('pRecFmt').disabled=on; }
+$('pRecBtn').addEventListener('click',async()=>{
+  if(P.recStarting) return;
+  if(P.rec){
+    const r=P.rec; P.rec=null; recUI(false);
+    try{ const out=await r.stop(); download('flowfield-particles.'+out.ext,out.blob,out.blob.type); $('hint').textContent='Saved '+out.ext.toUpperCase()+' clip.'; }
+    catch(e){ $('hint').textContent='Recording failed: '+e.message; }
+    return;
+  }
+  P.recStarting=true;
+  try{
+    if(!P.playing) togglePlay(true);
+    P.rec=await startRecorder(view,$('pRecFmt').value);
+    recUI(true); $('hint').textContent='Recording '+P.rec.info+'\u2026 click again to stop and save.';
+  }catch(e){ P.rec=null; $('hint').textContent=e.message; }
+  P.recStarting=false;
 });
 
 /* ---- boot ---- */
@@ -2518,7 +2778,7 @@ requestAnimationFrame(setMobOffsets);   // re-measure once layout/fonts settle
   });
   var F=window.ffp;
   var kit=SnickerKit.create({
-    app:'Flow Field Plotter',version:'2.0.1',
+    app:'Flow Field Plotter',version:'2.1.0',
     viewer:document.querySelector('main'),
     sections:sections,
     presets:false,
